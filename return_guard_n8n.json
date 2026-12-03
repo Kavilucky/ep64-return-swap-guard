@@ -1,0 +1,1085 @@
+{
+  "name": "return_guard_ep64",
+  "nodes": [
+    {
+      "id": "tg-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "route",
+      "name": "Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Разбор входящего события и проверка прав. Те же функции, что в validate_logic.mjs.\nfunction isUser(fromId, allowedId) {\n  return Number(allowedId) !== 0 && String(fromId) === String(allowedId);\n}\n\nfunction parseCommand(text) {\n  const t = String(text || '').trim();\n  if (/^\\/start\\b/.test(t)) return { kind: 'start' };\n  let m = /^\\/return\\s+([A-Za-z0-9-]{3,32})(?:\\s+([A-Za-zА-Яа-я0-9-]{4,40}))?$/.exec(t);\n  if (m) return { kind: 'open', order: m[1].toUpperCase(), serial: m[2] || '' };\n  m = /^\\/(approve|reject|release)\\s+(\\d{1,12})$/.exec(t);\n  if (m) return { kind: 'decide', action: m[1], returnId: Number(m[2]), note: '' };\n  m = /^\\/override\\s+(\\d{1,12})\\s+([\\s\\S]{10,300})$/.exec(t);\n  if (m) return { kind: 'decide', action: 'override', returnId: Number(m[1]), note: m[2].replace(/\\s+/g, ' ').trim() };\n  return { kind: 'help' };\n}\n\nfunction parseCaption(caption) {\n  const t = String(caption || '').trim().toLowerCase();\n  let m = /^(serial|seal|серийный|пломба)\\s+(\\d{1,12})$/.exec(t);\n  if (m) return { kind: m[1] === 'serial' || m[1] === 'серийный' ? 'serial' : 'seal', returnId: Number(m[2]), grams: '' };\n  m = /^(weight|вес)\\s+(\\d{1,12})\\s+(\\d{1,6})(?:\\s*(?:g|г))?$/.exec(t);\n  if (m) return { kind: 'weight', returnId: Number(m[2]), grams: m[3] };\n  return null;\n}\n\nfunction parseCallback(data) {\n  const m = /^(approve|reject):(\\d{1,12})$/.exec(String(data || ''));\n  return m ? { action: m[1], returnId: Number(m[2]) } : null;\n}\n\nconst u = $input.first().json;\nconst store = $env.STORE_CHAT_ID;\nconst manager = $env.MANAGER_CHAT_ID;\nconst out = (o) => [{ json: { returnId: 0, note: '', order: '', serial: '', grams: '', fileId: '', ...o } }];\nconst help = (chatId, text) => out({ kind: 'help', chatId, text });\n\nif (u.callback_query) {\n  const cq = u.callback_query;\n  const chatId = (cq.message && cq.message.chat && cq.message.chat.id) || cq.from.id;\n  if (!isUser(cq.from.id, manager)) return help(chatId, 'Решение по деньгам принимает только менеджер.');\n  const c = parseCallback(cq.data);\n  if (!c) return help(chatId, 'Кнопка не распознана.');\n  return out({ kind: 'decide', chatId, fromId: cq.from.id, action: c.action, returnId: c.returnId });\n}\nconst msg = u.message;\nif (!msg) return out({ kind: 'ignore' });\nconst chatId = msg.chat.id;\nconst fromId = msg.from.id;\nif (parseCommand(msg.text).kind === 'start') return help(chatId, 'Ваш номер чата: ' + chatId + '. Впишите его в STORE_CHAT_ID или MANAGER_CHAT_ID.');\nconst isStore = isUser(fromId, store) || isUser(fromId, manager);\nif (!isStore) return help(chatId, 'Нет доступа.');\nif (msg.photo && msg.photo.length) {\n  const p = parseCaption(msg.caption);\n  if (!p) return help(chatId, 'Подпишите фото: serial НОМЕР, weight НОМЕР ГРАММЫ или seal НОМЕР.');\n  return out({ kind: p.kind, chatId, fromId, returnId: p.returnId, grams: p.grams, fileId: msg.photo[msg.photo.length - 1].file_id });\n}\nconst c = parseCommand(msg.text);\nif (c.kind === 'open') return out({ kind: 'open', chatId, fromId, order: c.order, serial: c.serial });\nif (c.kind === 'decide') {\n  if (!isUser(fromId, manager)) return help(chatId, 'Решение по деньгам принимает только менеджер.');\n  return out({ kind: 'decide', chatId, fromId, action: c.action, returnId: c.returnId, note: c.note });\n}\nreturn help(chatId, 'Кладовщик: /return ЗАКАЗ, затем фото с подписью serial, weight или seal. Менеджер: /approve, /reject, /override НОМЕР ПРИЧИНА, /release.');"
+      }
+    },
+    {
+      "id": "switch",
+      "name": "Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-open",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "open",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "open"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-serial",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "serial",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "serial"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-weight",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "weight",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "weight"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-seal",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "seal",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "seal"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-decide",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "decide",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "decide"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "sw-help",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "help",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "options": {},
+              "renameOutput": true,
+              "outputKey": "help"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "open",
+      "name": "Open Return",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        -200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT open_return($1, $2, $3::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.order, $json.serial, $json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "open-text",
+      "name": "Open Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        -200
+      ],
+      "parameters": {
+        "jsCode": "// Ответ кладовщику по open_return и сигнал менеджеру при блокировке.\nconst r = $json.r || {};\nconst chatId = $('Route').first().json.chatId;\nif (r.status === 'CHECKING') return [{ json: { chatId, alert: false, text: 'Возврат ' + r.return_id + ' открыт: заказ ' + r.order_id + ', ' + r.product + '.\\nДеньги заблокированы до трёх проверок. Пришлите фото:\\nserial ' + r.return_id + '\\nweight ' + r.return_id + ' ГРАММЫ\\nseal ' + r.return_id } }];\nif (r.status === 'RETURN_LOCKED') return [{ json: { chatId, alert: true, text: 'RETURN_LOCKED: серийный номер ' + r.serial_no + ' уже в возврате ' + r.other_return_id + ' (заказ ' + r.other_order_id + '). Новая попытка по заказу ' + r.order_id + ' не принята.' } }];\nreturn [{ json: { chatId, alert: false, text: 'Возврат не открыт: ' + (r.reason || 'нет данных') + '.' } }];"
+      }
+    },
+    {
+      "id": "open-send",
+      "name": "Reply Open",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1240,
+        -240
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "open-alert",
+      "name": "Locked Alert",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        -80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-open-alert",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "open-warn",
+      "name": "Warn Manager Lock",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1480,
+        -80
+      ],
+      "parameters": {
+        "chatId": "={{ $env.MANAGER_CHAT_ID }}",
+        "text": "={{ $('Open Text').first().json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "get-serial",
+      "name": "Get Serial Photo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        80
+      ],
+      "parameters": {
+        "resource": "file",
+        "fileId": "={{ $json.fileId }}"
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "b64-serial",
+      "name": "Serial Base64",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        80
+      ],
+      "parameters": {
+        "operation": "binaryToPropery",
+        "destinationKey": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "ai-serial",
+      "name": "Ollama Read Serial",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OLLAMA_MODEL || 'qwen2.5vl:7b', stream: false, format: 'json', options: { temperature: 0 }, prompt: \"Read the serial number printed on the label in the photo. Return only JSON {\\\"serial\\\": \\\"...\\\"}. Copy characters exactly. If it is not clearly readable, return {\\\"serial\\\": \\\"\\\"}. Never guess.\", images: [$json.data] }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "parse-serial",
+      "name": "Parse Serial",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        80
+      ],
+      "parameters": {
+        "jsCode": "// Номер, прочитанный моделью. Нечитаемое не записывается.\nfunction normSerial(value) {\n  const cyr = 'АВЕКМНОРСТУХ';\n  const lat = 'ABEKMHOPCTYX';\n  return [...String(value ?? '').toUpperCase()]\n    .map((ch) => (cyr.includes(ch) ? lat[cyr.indexOf(ch)] : ch))\n    .join('')\n    .replace(/[^A-Z0-9]/g, '');\n}\n\nfunction serialFromModel(response) {\n  let o;\n  try { o = JSON.parse(response || '{}'); } catch (e) { return ''; }\n  if (typeof o?.serial !== 'string') return '';\n  const s = normSerial(o.serial);\n  return s.length >= 4 && s.length <= 40 ? s : '';\n}\n\nreturn [{ json: { value: serialFromModel($json.response) } }];"
+      }
+    },
+    {
+      "id": "rec-serial",
+      "name": "Record Serial",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1720,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_check($1::bigint, 'serial', $2, $3, $4::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $('Route').first().json.returnId, $json.value, $('Route').first().json.fileId, $('Route').first().json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "rec-weight",
+      "name": "Record Weight",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1720,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_check($1::bigint, 'weight', $2, $3, $4::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $('Route').first().json.returnId, $('Route').first().json.grams, $('Route').first().json.fileId, $('Route').first().json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "get-seal",
+      "name": "Get Seal Photo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        440
+      ],
+      "parameters": {
+        "resource": "file",
+        "fileId": "={{ $json.fileId }}"
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "b64-seal",
+      "name": "Seal Base64",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        440
+      ],
+      "parameters": {
+        "operation": "binaryToPropery",
+        "destinationKey": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "ai-seal",
+      "name": "Ollama Check Seal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        440
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OLLAMA_MODEL || 'qwen2.5vl:7b', stream: false, format: 'json', options: { temperature: 0 }, prompt: \"Look at the security seal on the package in the photo. Return only JSON {\\\"seal\\\": \\\"intact\\\" | \\\"broken\\\" | \\\"unclear\\\"}. Use \\\"unclear\\\" if the seal is not fully visible or you are not sure.\", images: [$json.data] }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      }
+    },
+    {
+      "id": "parse-seal",
+      "name": "Parse Seal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        440
+      ],
+      "parameters": {
+        "jsCode": "// Мнение модели о пломбе: только intact или broken, иначе «не разобрать».\nfunction sealFromModel(response) {\n  let o;\n  try { o = JSON.parse(response || '{}'); } catch (e) { return 'unclear'; }\n  const v = String(o?.seal ?? '').trim().toLowerCase();\n  return v === 'intact' || v === 'broken' ? v : 'unclear';\n}\n\nreturn [{ json: { value: sealFromModel($json.response) } }];"
+      }
+    },
+    {
+      "id": "rec-seal",
+      "name": "Record Seal",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1720,
+        440
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_check($1::bigint, 'seal', $2, $3, $4::bigint) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $('Route').first().json.returnId, $json.value, $('Route').first().json.fileId, $('Route').first().json.fromId ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "check-text",
+      "name": "Check Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        260
+      ],
+      "parameters": {
+        "jsCode": "// Ответ после проверки; менеджеру уходит итог, когда статус HOLD или CHECKS_PASSED.\nconst r = $json.r || {};\nconst chatId = $('Route').first().json.chatId;\nif (!r.ok) return [{ json: { chatId, text: 'Не записано: ' + (r.reason || 'нет данных') + '.', alert: false, buttons: false } }];\nconst mark = (v) => (v === true ? 'да' : v === false ? 'НЕТ' : 'ждём');\nconst text = 'Возврат ' + r.return_id + ', заказ ' + r.order_id + '.\\n' + r.detail + '.\\nСерийный: ' + mark(r.serial_ok) + ', вес: ' + mark(r.weight_ok) + ', пломба: ' + mark(r.seal_ok) + '.\\nСтатус: ' + r.status + (r.status === 'CHECKS_PASSED' ? '. Деньги ждут решения менеджера.' : '. Возврат денег закрыт.');\nreturn [{ json: { chatId, text, alert: r.status !== 'CHECKING', buttons: r.status === 'CHECKS_PASSED', returnId: r.return_id } }];"
+      }
+    },
+    {
+      "id": "check-send",
+      "name": "Reply Check",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2200,
+        200
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "check-alert",
+      "name": "Needs Manager",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-check-alert",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "check-btn",
+      "name": "Needs Buttons",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2440,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-check-btn",
+              "leftValue": "={{ $('Check Text').first().json.buttons }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ask",
+      "name": "Ask Manager",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2680,
+        300
+      ],
+      "parameters": {
+        "chatId": "={{ $env.MANAGER_CHAT_ID }}",
+        "text": "={{ $('Check Text').first().json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Одобрить возврат",
+                    "additionalFields": {
+                      "callback_data": "={{ 'approve:' + $('Check Text').first().json.returnId }}"
+                    }
+                  },
+                  {
+                    "text": "Отказать",
+                    "additionalFields": {
+                      "callback_data": "={{ 'reject:' + $('Check Text').first().json.returnId }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "hold",
+      "name": "Warn Manager Hold",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2680,
+        460
+      ],
+      "parameters": {
+        "chatId": "={{ $env.MANAGER_CHAT_ID }}",
+        "text": "={{ $('Check Text').first().json.text + '\\nРазберите вручную: /reject ' + $('Check Text').first().json.returnId + ' или /override ' + $('Check Text').first().json.returnId + ' ПРИЧИНА' }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "decide",
+      "name": "Decide Return",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        760,
+        640
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT decide_return($1::bigint, $2, $3::bigint, $4) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.returnId, $json.action, $json.fromId, $json.note ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "decide-text",
+      "name": "Decision Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        640
+      ],
+      "parameters": {
+        "jsCode": "// Ответ после решения менеджера. Деньги бот не переводит.\nconst r = $json.r || {};\nconst chatId = $('Route').first().json.chatId;\nif (!r.ok) return [{ json: { chatId, text: 'Не выполнено: ' + (r.reason || 'нет данных') + '.' } }];\nconst tail = r.status === 'APPROVED' ? ' Выплату сделайте в своей платёжной системе.' : r.status === 'RELEASED' ? ' Замок с серийного номера снят.' : ' Возврат денег закрыт.';\nreturn [{ json: { chatId, text: 'Возврат ' + r.return_id + ': ' + r.status + '.' + tail } }];"
+      }
+    },
+    {
+      "id": "decide-send",
+      "name": "Send Decision",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1240,
+        640
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "help",
+      "name": "Help Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        820
+      ],
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Open Return",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Serial Photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Weight",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Seal Photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Decide Return",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Help Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open Return": {
+      "main": [
+        [
+          {
+            "node": "Open Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open Text": {
+      "main": [
+        [
+          {
+            "node": "Reply Open",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Locked Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Locked Alert": {
+      "main": [
+        [
+          {
+            "node": "Warn Manager Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Serial Photo": {
+      "main": [
+        [
+          {
+            "node": "Serial Base64",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Serial Base64": {
+      "main": [
+        [
+          {
+            "node": "Ollama Read Serial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Read Serial": {
+      "main": [
+        [
+          {
+            "node": "Parse Serial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Serial": {
+      "main": [
+        [
+          {
+            "node": "Record Serial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Serial": {
+      "main": [
+        [
+          {
+            "node": "Check Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Weight": {
+      "main": [
+        [
+          {
+            "node": "Check Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Seal Photo": {
+      "main": [
+        [
+          {
+            "node": "Seal Base64",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seal Base64": {
+      "main": [
+        [
+          {
+            "node": "Ollama Check Seal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Check Seal": {
+      "main": [
+        [
+          {
+            "node": "Parse Seal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Seal": {
+      "main": [
+        [
+          {
+            "node": "Record Seal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Seal": {
+      "main": [
+        [
+          {
+            "node": "Check Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Text": {
+      "main": [
+        [
+          {
+            "node": "Reply Check",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Needs Manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Manager": {
+      "main": [
+        [
+          {
+            "node": "Needs Buttons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Buttons": {
+      "main": [
+        [
+          {
+            "node": "Ask Manager",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warn Manager Hold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Return": {
+      "main": [
+        [
+          {
+            "node": "Decision Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Text": {
+      "main": [
+        [
+          {
+            "node": "Send Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}
